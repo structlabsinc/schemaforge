@@ -100,6 +100,25 @@ class GenericGenerator(BaseGenerator):
                      
         return statements
 
+    def fk_clause(self, fk) -> str:
+        cols = ", ".join([self.quote_ident(c) for c in fk.column_names])
+        ref_cols = f"({', '.join([self.quote_ident(c) for c in fk.ref_column_names])})" if fk.ref_column_names else ""
+        clause = f"CONSTRAINT {self.quote_ident(fk.name)} FOREIGN KEY ({cols}) REFERENCES {self.quote_ident(fk.ref_table)}{ref_cols}"
+        if fk.on_delete:
+            clause += f" ON DELETE {fk.on_delete}"
+        if fk.on_update:
+            clause += f" ON UPDATE {fk.on_update}"
+        return clause
+
+    def rename_warnings(self, diff) -> list[str]:
+        return [
+            f"-- WARNING: {diff.table_name}.{old.name} -> {new.name} may be a rename; "
+            "drop and add would lose its data. Review before running."
+            for old in diff.dropped_columns
+            for new in diff.added_columns
+            if old.data_type == new.data_type
+        ]
+
     # Default implementations
     def add_column(self, table_name: str, column: Column) -> str:
         def_str = f"{self.quote_ident(column.name)} {column.data_type}"

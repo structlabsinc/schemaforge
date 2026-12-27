@@ -7,20 +7,30 @@ class PostgresGenerator(GenericGenerator):
     def generate_migration(self, plan):
         sql = []
         
-        # Custom Objects
-        for obj in plan.dropped_custom_objects:
-            sql.append(f"DROP {obj.obj_type} {obj.name};")
-            
-        for obj in plan.new_custom_objects:
+        # Views may depend on table changes: drop them first, create them last
+        deferred = []
+
+        def drop_object(obj):
+            on = f" ON {obj.properties['on_table']}" if 'on_table' in obj.properties else ""
+            sql.append(f"DROP {obj.obj_type} {obj.name}{on};")
+
+        def create_object(obj, fallback):
+            # Views and triggers depend on tables, so they are created last
+            target = deferred if obj.obj_type.upper().endswith(('VIEW', 'TRIGGER')) else sql
             if 'raw_sql' in obj.properties:
-                sql.append(obj.properties['raw_sql'] + ";")
-            else:
-                sql.append(f"-- Create {obj.obj_type} {obj.name}")
+                target.append(obj.properties['raw_sql'] + ";")
+            elif fallback:
+                target.append(f"-- Create {obj.obj_type} {obj.name}")
+
+        for obj in plan.dropped_custom_objects:
+            drop_object(obj)
+
+        for obj in plan.new_custom_objects:
+            create_object(obj, True)
 
         for old, new in plan.modified_custom_objects:
-             sql.append(f"DROP {old.obj_type} {old.name};")
-             if 'raw_sql' in new.properties:
-                sql.append(new.properties['raw_sql'] + ";")
+            drop_object(old)
+            create_object(new, False)
 
         # Tables
         for table in plan.new_tables:
@@ -28,72 +38,58 @@ class PostgresGenerator(GenericGenerator):
             # Indexes for new tables
             for idx in table.indexes:
                 sql.append(self.create_index_sql(idx, table.name))
-            
-        for table in plan.dropped_tables:
-            sql.append(f"DROP TABLE {self.quote_ident(table.name)};")
-            
-        for diff in plan.modified_tables:
-            # Postgres ALTER TABLE
-            for col in diff.added_columns:
-                sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} ADD COLUMN {self._col_def(col)};")
-                
-            for col in diff.dropped_columns:
-                sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} DROP COLUMN {self.quote_ident(col.name)};")
-                
-            for old_col, new_col in diff.modified_columns:
-                # Type change
-                if old_col.data_type != new_col.data_type:
-                    # Safety: Add USING clause for type conversion
-                    # For simple cases like TEXT -> INT, this prevents "operator does not exist" errors
-                    # and allows explicit casting.
-                    sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} ALTER COLUMN {self.quote_ident(new_col.name)} TYPE {new_col.data_type} USING {self.quote_ident(new_col.name)}::{new_col.data_type};")
-                # Nullability
-                if old_col.is_nullable != new_col.is_nullable:
-                    action = "DROP NOT NULL" if new_col.is_nullable else "SET NOT NULL"
-                    sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} ALTER COLUMN {self.quote_ident(new_col.name)} {action};")
-                # Default
-                if old_col.default_value != new_col.default_value:
-                    if new_col.default_value:
-                        sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} ALTER COLUMN {self.quote_ident(new_col.name)} SET DEFAULT {new_col.default_value};")
-                    else:
-                        sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} ALTER COLUMN {self.quote_ident(new_col.name)} DROP DEFAULT;")
 
-            # Indexes
-            for idx in diff.added_indexes:
-                sql.append(self.create_index_sql(idx, diff.table_name))
-                
+        for table in plan.dropped_tables:
+            sql.append(f"-- WARNING: destructive, all data in {table.name} will be lost")
+            sql.append(f"DROP TABLE {self.quote_ident(table.name)};")
+
+        for diff in plan.modified_tables:
+            alter = f"ALTER TABLE {self.quote_ident(diff.table_name)}"
+
+            # 1. Remove constraints and indexes before touching columns
+            for fk in diff.dropped_fks + [old for old, _ in diff.modified_fks]:
+                sql.append(f"{alter} DROP CONSTRAINT {self.quote_ident(fk.name)};")
+            for check in diff.dropped_checks:
+                sql.append(f"{alter} DROP CONSTRAINT {self.quote_ident(check.name)};")
             for idx in diff.dropped_indexes:
                 sql.append(f"DROP INDEX {idx.name};")
 
-            # Foreign Keys
-            for fk in diff.dropped_fks:
-                sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} DROP CONSTRAINT {self.quote_ident(fk.name)};")
-                
-            for fk in diff.added_fks:
-                cols = ", ".join([self.quote_ident(c) for c in fk.column_names])
-                ref_cols_str = f"({', '.join([self.quote_ident(c) for c in fk.ref_column_names])})" if fk.ref_column_names else ""
-                fk_sql = f"ALTER TABLE {self.quote_ident(diff.table_name)} ADD CONSTRAINT {self.quote_ident(fk.name)} FOREIGN KEY ({cols}) REFERENCES {self.quote_ident(fk.ref_table)}{ref_cols_str}"
-                if fk.on_delete:
-                    fk_sql += f" ON DELETE {fk.on_delete}"
-                if fk.on_update:
-                    fk_sql += f" ON UPDATE {fk.on_update}"
-                fk_sql += ";"
-                sql.append(fk_sql)
-            
-            # Modified FKs (drop and recreate)
-            for old_fk, new_fk in diff.modified_fks:
-                # Drop old FK
-                sql.append(f"ALTER TABLE {self.quote_ident(diff.table_name)} DROP CONSTRAINT {self.quote_ident(old_fk.name)};")
-                # Create new FK
-                cols = ", ".join([self.quote_ident(c) for c in new_fk.column_names])
-                ref_cols_str = f"({', '.join([self.quote_ident(c) for c in new_fk.ref_column_names])})" if new_fk.ref_column_names else ""
-                fk_sql = f"ALTER TABLE {self.quote_ident(diff.table_name)} ADD CONSTRAINT {self.quote_ident(new_fk.name)} FOREIGN KEY ({cols}) REFERENCES {self.quote_ident(new_fk.ref_table)}{ref_cols_str}"
-                if new_fk.on_delete:
-                    fk_sql += f" ON DELETE {new_fk.on_delete}"
-                if new_fk.on_update:
-                    fk_sql += f" ON UPDATE {new_fk.on_update}"
-                fk_sql += ";"
-                sql.append(fk_sql)
+            # 2. Columns
+            sql.extend(self.rename_warnings(diff))
+            for col in diff.added_columns:
+                sql.append(f"{alter} ADD COLUMN {self._col_def(col)};")
+
+            for col in diff.dropped_columns:
+                sql.append(f"-- WARNING: destructive, data in {diff.table_name}.{col.name} will be lost")
+                sql.append(f"{alter} DROP COLUMN {self.quote_ident(col.name)};")
+
+            for old_col, new_col in diff.modified_columns:
+                column = f"{alter} ALTER COLUMN {self.quote_ident(new_col.name)}"
+                # Type change, with USING so the cast is explicit
+                if old_col.data_type != new_col.data_type:
+                    sql.append(f"{column} TYPE {new_col.data_type} USING {self.quote_ident(new_col.name)}::{new_col.data_type};")
+                # Default goes before NOT NULL
+                if old_col.default_value != new_col.default_value:
+                    if new_col.default_value:
+                        sql.append(f"{column} SET DEFAULT {new_col.default_value};")
+                    else:
+                        sql.append(f"{column} DROP DEFAULT;")
+                if old_col.is_nullable != new_col.is_nullable:
+                    if new_col.is_nullable:
+                        sql.append(f"{column} DROP NOT NULL;")
+                    else:
+                        sql.append(f"-- WARNING: fails if {diff.table_name}.{new_col.name} has NULLs; backfill first")
+                        sql.append(f"{column} SET NOT NULL;")
+
+            # 3. Add indexes and constraints
+            for idx in diff.added_indexes:
+                sql.append(self.create_index_sql(idx, diff.table_name))
+            for check in diff.added_checks:
+                sql.append(f"{alter} ADD CONSTRAINT {self.quote_ident(check.name)} CHECK ({check.expression});")
+            for fk in diff.added_fks + [new for _, new in diff.modified_fks]:
+                sql.append(f"{alter} ADD {self.fk_clause(fk)};")
+
+        sql.extend(deferred)
 
         return "\n".join(sql)
 
@@ -109,12 +105,13 @@ class PostgresGenerator(GenericGenerator):
         if pk_cols:
             cols.append(f"  PRIMARY KEY ({', '.join([self.quote_ident(c) for c in pk_cols])})")
             
+        for check in table.check_constraints:
+            name = f"CONSTRAINT {self.quote_ident(check.name)} " if check.name else ""
+            cols.append(f"  {name}CHECK ({check.expression})")
+
         # Add Foreign Keys inline (BUG-001 fix)
         for fk in table.foreign_keys:
-            cols_str = ", ".join([self.quote_ident(c) for c in fk.column_names])
-            ref_cols_str = f"({', '.join([self.quote_ident(c) for c in fk.ref_column_names])})" if fk.ref_column_names else ""
-            fk_def = f"  CONSTRAINT {self.quote_ident(fk.name)} FOREIGN KEY ({cols_str}) REFERENCES {self.quote_ident(fk.ref_table)}{ref_cols_str}"
-            cols.append(fk_def)
+            cols.append(f"  {self.fk_clause(fk)}")
             
         stmt += ",\n".join(cols)
         stmt += "\n)"

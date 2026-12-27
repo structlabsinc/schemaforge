@@ -1,6 +1,10 @@
 from dataclasses import dataclass, field
 from typing import List, Optional, Any, Dict
 
+class QuotedName(str):
+    """An identifier that was quoted in the source, so its case is significant."""
+
+
 @dataclass
 class Column:
     name: str

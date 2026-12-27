@@ -26,7 +26,7 @@ class TestSnowflakeGeneratorCoverage:
         sql = gen.generate_migration(plan)
         
         assert "CREATE TRANSIENT TABLE" in sql
-        assert 'CLUSTER BY ("date", "region")' in sql
+        assert 'CLUSTER BY ("DATE", "REGION")' in sql
         assert "DATA_RETENTION_TIME_IN_DAYS = 90" in sql
         assert "COMMENT = 'Sales Data'" in sql
 

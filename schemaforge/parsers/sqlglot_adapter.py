@@ -122,7 +122,7 @@ class SqlglotParser(BaseParser):
                 elif expression.kind == "INDEX" or expression.kind == "UNIQUE_INDEX" or isinstance(expression.this, exp.Index):
                     is_unique = expression.args.get("unique") or expression.kind == "UNIQUE_INDEX"
                     self._extract_create_index(expression, schema, is_unique=is_unique)
-                elif expression.kind in ("VIEW", "FUNCTION", "PROCEDURE", "SEQUENCE", "ALIAS", "TYPE", "DOMAIN", "PACKAGE"):
+                elif expression.kind in ("VIEW", "FUNCTION", "PROCEDURE", "SEQUENCE", "ALIAS", "TYPE", "DOMAIN", "PACKAGE", "TRIGGER"):
                      # Support these as CustomObjects
                      name = "unknown"
                      node = expression.this
@@ -142,6 +142,12 @@ class SqlglotParser(BaseParser):
                      
                      obj = CustomObject(obj_type=expression.kind, name=name, properties={'raw_sql': expression.sql(comments=False)})
                      
+                     if expression.kind == "TRIGGER":
+                          # DROP TRIGGER needs the table name in Postgres
+                          on = re.search(r'\bON\s+([\w."]+)', obj.properties['raw_sql'], re.IGNORECASE)
+                          if on:
+                               obj.properties['on_table'] = on.group(1)
+
                      if expression.kind == "TYPE":
                           schema.types.append(obj)
                      elif expression.kind == "DOMAIN":
@@ -407,6 +413,16 @@ class SqlglotParser(BaseParser):
                 elif isinstance(kind, exp.UniqueColumnConstraint):
                     idx_name = f"uk_{table.name}_{col_name}"
                     table.indexes.append(Index(name=idx_name, columns=[col_name], is_unique=True))
+                elif isinstance(kind, exp.Reference):
+                    # Column-level REFERENCES: treat as a single-column foreign key
+                    if constraint.this:
+                        fk_name = constraint.this.name
+                    elif self.dialect == 'postgres':
+                        fk_name = f"{table.name.split('.')[-1]}_{col_name}_fkey"
+                    else:
+                        fk_name = f"fk_{table.name}_{col_name}"
+                    fk_node = exp.ForeignKey(expressions=[col_def.this.copy()], reference=kind.copy())
+                    self._process_foreign_key(fk_node, table, fk_name)
                 elif isinstance(kind, exp.DefaultColumnConstraint):
                     column.default_value = kind.this.sql(dialect=self.dialect)
                 elif isinstance(kind, exp.CheckColumnConstraint):
@@ -540,7 +556,9 @@ class SqlglotParser(BaseParser):
              if hasattr(ref_table_node, 'db') and ref_table_node.db:
                   ref_table = f"{ref_table_node.db}.{ref_table}"
             
-        ref_cols = [c.name for c in ref.expressions]
+        # REFERENCES t(col) keeps the columns on the Schema node in current sqlglot
+        ref_nodes = ref.expressions or (ref_obj.expressions if isinstance(ref_obj, exp.Schema) else [])
+        ref_cols = [c.name for c in ref_nodes]
         
         # Validation checks
         if not name:
@@ -728,14 +746,15 @@ class SqlglotParser(BaseParser):
                  self._process_column_def(action, table)
 
             elif isinstance(action, exp.Drop):
+                # sqlglot versions differ on where the dropped names live
+                targets = action.args.get("tables") or action.expressions or [action.this]
+                names = [t.name for t in targets if t is not None]
                 if action.kind == "CONSTRAINT":
-                     names_to_drop = [c.name for c in action.expressions] if action.expressions else [action.this.name]
-                     table.foreign_keys = [fk for fk in table.foreign_keys if fk.name not in names_to_drop]
-                     table.check_constraints = [ck for ck in table.check_constraints if ck.name not in names_to_drop]
-                     table.indexes = [idx for idx in table.indexes if idx.name not in names_to_drop]
+                     table.foreign_keys = [fk for fk in table.foreign_keys if fk.name not in names]
+                     table.check_constraints = [ck for ck in table.check_constraints if ck.name not in names]
+                     table.indexes = [idx for idx in table.indexes if idx.name not in names]
                 elif action.kind == "COLUMN":
-                     col_names = [c.name for c in action.expressions] if action.expressions else [action.this.name]
-                     table.columns = [c for c in table.columns if c.name not in col_names]
+                     table.columns = [c for c in table.columns if c.name not in names]
 
     def _process_comment(self, expression: exp.Comment, schema):
         # COMMENT ON COLUMN x.y IS 'z'
