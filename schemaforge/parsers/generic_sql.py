@@ -2,7 +2,7 @@ import sqlparse
 from sqlparse.sql import IdentifierList, Identifier, Function
 from sqlparse.tokens import Keyword, DML, DDL
 from typing import List, Optional
-from schemaforge.models import Schema, Table, Column, Index, ForeignKey
+from schemaforge.models import Schema, Table, Column, Index, ForeignKey, QuotedName
 from schemaforge.parsers.base import BaseParser
 
 class GenericSQLParser(BaseParser):
@@ -763,7 +763,7 @@ class GenericSQLParser(BaseParser):
         
         # If quoted, preserve case but strip quotes
         if name.startswith('"') and name.endswith('"'):
-            return name[1:-1]
+            return QuotedName(name[1:-1])
         
         return name.strip('`"[] ').lower()
 

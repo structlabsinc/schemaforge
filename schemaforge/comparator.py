@@ -284,6 +284,11 @@ class Comparator:
             if name not in new_checks:
                 diff.dropped_checks.append(check)
                 has_changes = True
+            elif check.expression != new_checks[name].expression:
+                # Same name, new rule: drop and recreate
+                diff.dropped_checks.append(check)
+                diff.added_checks.append(new_checks[name])
+                has_changes = True
 
         # Exclusion Constraints
         old_excl = {c.name: c for c in old_table.exclusion_constraints}

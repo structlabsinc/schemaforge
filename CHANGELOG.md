@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Fixed
+- Postgres and Snowflake create views after table changes.
+- Column-level `REFERENCES` is parsed, so `ON DELETE`/`ON UPDATE` changes are detected.
+- Postgres emits `CHECK` constraints, detects changed expressions, and sets defaults before `NOT NULL`.
+- Snowflake folds unquoted identifiers to upper case and emits foreign key and unique constraint changes.
+- `ALTER TABLE ... DROP CONSTRAINT/COLUMN` works with current sqlglot; `CREATE TRIGGER` is no longer ignored.
+
+### Added
+- Warnings in Postgres and Snowflake SQL for destructive drops and possible renames.
+
 ## [2.1.0] - 2026-01-14
 ### Added
 - **Native CLUSTERED Index Support**: MSSQL indexes now properly parse and generate `CLUSTERED`/`NONCLUSTERED` keywords.

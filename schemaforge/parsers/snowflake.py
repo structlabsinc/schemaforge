@@ -1,6 +1,7 @@
 
 from schemaforge.parsers.generic_sql import GenericSQLParser
-from schemaforge.models import Schema, Table, Column, CustomObject
+import re
+from schemaforge.models import Schema, Table, Column, CustomObject, QuotedName
 from schemaforge.parsers.base import BaseParser
 from schemaforge.parsers.utils import normalize_sql
 import sqlparse
@@ -14,6 +15,13 @@ class SnowflakeParser(GenericSQLParser):
             if not tokens[i].is_whitespace:
                 return i, tokens[i]
         return None, None
+
+    def _clean_name(self, name):
+        cleaned = super()._clean_name(name)
+        # In Snowflake "T1" and t1 are the same object
+        if isinstance(cleaned, QuotedName) and re.fullmatch(r"[A-Z_][A-Z0-9_$]*", cleaned):
+            return cleaned.lower()
+        return cleaned
 
     def _clean_type(self, type_str):
         type_str = type_str.upper().strip()

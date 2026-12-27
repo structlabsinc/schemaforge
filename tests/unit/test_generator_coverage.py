@@ -281,6 +281,6 @@ class TestSnowflakeGeneratorCoverage:
         
         sql = gen.generate_migration(plan)
         assert "DROP PRIMARY KEY" in sql
-        assert "ADD CONSTRAINT \"pk_users\" PRIMARY KEY (\"id\")" in sql
+        assert "ADD CONSTRAINT \"PK_USERS\" PRIMARY KEY (\"ID\")" in sql
 
 
