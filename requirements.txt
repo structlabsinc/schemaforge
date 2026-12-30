@@ -1,2 +1,2 @@
 sqlparse>=0.4.4
-sqlglot>=20.0.0
+sqlglot>=30.41.0
